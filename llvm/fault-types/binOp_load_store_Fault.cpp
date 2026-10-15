@@ -1,3 +1,4 @@
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/DebugInfo.h"
 #include "llvm/IR/Instructions.h"
@@ -31,15 +32,18 @@
 #include "llvm/Analysis/ScalarEvolution.h"
 #include "llvm/Transforms/Utils/ValueMapper.h"
 
+#include <algorithm>
 #include <array>
 #include <cstdio>
 #include <cstdlib>
 #include <iostream>
 
+#include "bmc_variant.h"
 #include "json_parser.h"
 #include <memory>
 
 using namespace llvm;
+
 static constexpr unsigned kMaxUnrollTripCount = 2000;
 
 void run_command(const std::string &cmd) {
@@ -79,44 +83,57 @@ class LabeledUnrollPass : public PassInfoMixin<LabeledUnrollPass> {
 public:
   PreservedAnalyses run(Function &F, FunctionAnalysisManager &FAM) {
 
-    std::vector<BasicBlock *> headers;
-    for (Loop *L : FAM.getResult<LoopAnalysis>(F))
-      headers.push_back(L->getHeader());
+    SmallPtrSet<BasicBlock *, 8> skip;
 
-    for (BasicBlock *header : headers) {
-
+    while (true) {
       FAM.invalidate(F, PreservedAnalyses::none());
       auto &LI = FAM.getResult<LoopAnalysis>(F);
       auto &SE = FAM.getResult<ScalarEvolutionAnalysis>(F);
 
-      Loop *L = LI.getLoopFor(header);
-      if (!L)
-        continue; // defensive; shouldn't happen for an untouched sibling loop
+      Loop *target = nullptr;
+      for (Loop *L : LI.getLoopsInPreorder()) {
+        if (!skip.count(L->getHeader())) {
+          target = L;
+          break;
+        }
+      }
+      if (!target)
+        break; // no unrollable loops left anywhere in F, at any nesting depth
 
-      unsigned tripCount = SE.getSmallConstantTripCount(L);
+      BasicBlock *header = target->getHeader();
+
+      unsigned tripCount = SE.getSmallConstantTripCount(target);
       if (tripCount == 0) {
-        errs() << "cannot determine trip count\n";
+        errs() << "cannot determine trip count for loop at header '"
+               << header->getName() << "'; leaving it as a real loop\n";
+        skip.insert(header);
         continue;
       }
       if (tripCount > kMaxUnrollTripCount) {
-        errs() << "Loop trip count " << tripCount << " exceeds max ("
-               << kMaxUnrollTripCount << "); skipping unroll for this loop\n";
+        errs() << "Loop trip count " << tripCount << " (header '"
+               << header->getName() << "') exceeds max (" << kMaxUnrollTripCount
+               << "); skipping unroll for this loop\n";
+        skip.insert(header);
         continue;
       }
 
       unsigned long long cost =
-          (unsigned long long)tripCount * loopBlockCount(L);
+          (unsigned long long)tripCount * loopBlockCount(target);
       if (budgetUsed + cost > kMaxTotalUnrollBudget) {
         errs() << "Skipping loop (trip count " << tripCount << ", "
-               << loopBlockCount(L) << " blocks/iter): "
-               << "would exceed total unroll budget (" << budgetUsed << "/"
-               << kMaxTotalUnrollBudget << ")\n";
+               << loopBlockCount(target) << " blocks/iter, header '"
+               << header->getName() << "'): would exceed total unroll budget ("
+               << budgetUsed << "/" << kMaxTotalUnrollBudget << ")\n";
+        skip.insert(header);
         continue;
       }
+
       budgetUsed += cost;
-      errs() << "Loop trip count: " << tripCount << "\n";
-      addLabelNUnroll(F, L, LI, SE, tripCount);
+      errs() << "Loop trip count: " << tripCount << " (header '"
+             << header->getName() << "')\n";
+      addLabelNUnroll(F, target, LI, SE, tripCount);
     }
+
     return PreservedAnalyses::none();
   }
 
@@ -358,6 +375,7 @@ Value *traceArgToRoot(Value *V, DenseMap<Function *, CallBase *> &memo) {
   }
   return V;
 }
+
 unsigned inferPointerAllocSize(Argument *arg, unsigned defaultSize) {
   unsigned maxOffset = 0;
   bool foundGEP = false;
@@ -474,25 +492,31 @@ void createDynamicDriverFunction(Module &OriginalM, Module &ExtractedM,
            << "Extra/missing args will fall back to zero.\n";
   }
 
-  int outputArgPos = -1;
+  std::vector<std::string> outputNames;
   if (jsonHas(testcase, "output")) {
     const JsonValue &outVal = jsonGet(testcase, "output");
-    if (outVal.isString) {
-      int pos = 0;
-      for (auto &kv : testcase) {
-        if (kv.first == "output")
-          continue;
-        if (kv.first == outVal.strVal) {
-          outputArgPos = pos;
-          break;
-        }
-        pos++;
-      }
+    if (outVal.isString)
+      outputNames.push_back(outVal.strVal);
+    else if (outVal.isArray)
+      outputNames = outVal.arrVal;
+  }
+  std::vector<bool> isOutputPos(TargetF->arg_size(), false);
+  {
+    unsigned pos = 0;
+    for (auto &kv : testcase) {
+      if (kv.first == "output")
+        continue;
+      if (pos < isOutputPos.size() &&
+          std::find(outputNames.begin(), outputNames.end(), kv.first) !=
+              outputNames.end())
+        isOutputPos[pos] = true;
+      pos++;
     }
   }
 
   Function *OrigF = OriginalM.getFunction(TargetF->getName());
   CallBase *FirstCall = OrigF ? pickCallSite(OrigF, callSiteMemo) : nullptr;
+
   for (unsigned i = 0; i < TargetF->arg_size(); i++) {
     Argument *arg = TargetF->getArg(i);
     Type *argTy = arg->getType();
@@ -505,7 +529,7 @@ void createDynamicDriverFunction(Module &OriginalM, Module &ExtractedM,
     bool haveJsonVal =
         i < positionalVals.size() && !positionalVals[i]->isString;
     uint64_t jsonVal = haveJsonVal ? positionalVals[i]->asUInt64() : 0;
-    bool isOutputArg = ((int)i == outputArgPos);
+    bool isOutputArg = isOutputPos[i];
     bool doStore = haveJsonVal && !isOutputArg;
 
     if (argTy->isPointerTy()) {
@@ -627,7 +651,18 @@ void createDynamicDriverFunction(Module &OriginalM, Module &ExtractedM,
 
   CallInst *callI = builder.CreateCall(TargetF, callArgs);
   callI->setCallingConv(TargetF->getCallingConv());
-
+  if (!TargetF->getReturnType()->isVoidTy() &&
+      TargetF->getReturnType()->isIntegerTy()) {
+    Type *retTy = TargetF->getReturnType();
+    std::string anchorName = "__mbc_ret_anchor_" + TargetF->getName().str();
+    GlobalVariable *anchor = ExtractedM.getGlobalVariable(anchorName);
+    if (!anchor) {
+      anchor = new GlobalVariable(ExtractedM, retTy, /*isConstant=*/false,
+                                  GlobalValue::ExternalLinkage,
+                                  Constant::getNullValue(retTy), anchorName);
+    }
+    builder.CreateStore(callI, anchor, /*isVolatile=*/true);
+  }
   // Output assertion
   if (jsonHas(testcase, "output")) {
     const JsonValue &outVal = jsonGet(testcase, "output");
@@ -765,6 +800,7 @@ static bool matchesTargetKind(Instruction *I, bool wantBinOp,
     return isa<LoadInst>(I) || isa<StoreInst>(I);
   return true;
 }
+
 static Instruction *findInstByLocator(Function &F, const InstLocator &loc,
                                       bool wantBinOp, bool wantLoadOrStore) {
   if (loc.hasDbg) {
@@ -778,7 +814,6 @@ static Instruction *findInstByLocator(Function &F, const InstLocator &loc,
           continue;
         if (!matchesTargetKind(&I, wantBinOp, wantLoadOrStore))
           continue;
-
         if (!anyMatch)
           anyMatch = &I;
         if (!firstIterMatch && isFirstIterationBlock(BB))
@@ -834,8 +869,8 @@ public:
     bool modified = false;
     bool wantBinOp = (FM != FaultModel::Mem);
     bool wantLoadOrStore = (FM == FaultModel::Mem);
-    Instruction *I = findInstByLocator(F, loc, wantBinOp,wantLoadOrStore);
 
+    Instruction *I = findInstByLocator(F, loc, wantBinOp, wantLoadOrStore);
     // outs() << *I;
     if (!I) {
       errs() << "No instruction found for locator\n";
@@ -1177,7 +1212,6 @@ int main(int argc, char **argv) {
 
   InstLocator sourceLoc = captureInstLocator(origInst, line);
   if (!sourceLoc.hasDbg) {
-
     errs() << "Warning: instruction at line " << line
            << " has no debug location; post-optimization re-lookup will "
               "fall back to raw index and may be unreliable.\n";
@@ -1277,7 +1311,8 @@ int main(int argc, char **argv) {
            << "\n";
     return 1;
   }
-  Instruction *postPipelineInst = findInstByLocator(*postPipelineF, sourceLoc, isBinOp, isLoadOrStore);
+  Instruction *postPipelineInst =
+      findInstByLocator(*postPipelineF, sourceLoc, isBinOp, isLoadOrStore);
   if (!postPipelineInst) {
     errs() << "Could not re-locate target instruction after unroll/optimize "
               "pipeline (source line "
@@ -1289,21 +1324,20 @@ int main(int argc, char **argv) {
 
   stripOutputAssertions(*funcModule);
   std::string filename = "../../tests_dilithium/" + funcName + "/";
-
   // std::string filename = "../results/" + funcName + ".ll";
   dump_module(*funcModule, filename + funcName + ".ll");
   outs() << "Wrote" << filename << funcName << "\n";
-  std::string bmcCmdCorrect = "../llvmbmc " + filename + funcName + ".ll" +
-                              " --dump-solver-query "
-                              "-f main --var-suffix correct ";
-  // run_command(bmcCmdCorrect);
-  // run_command("cp /tmp/test.smt2 " + filename + funcName + ".smt2");
+  std::string bmcCmdCorrect =
+      "../llvmbmc " + bmcInputFor(filename + funcName + ".ll", funcName) +
+      " -f main -u 1 -b --memory-granularity 8 -n --fold-readonly-globals "
+      "--rewrite-mem-loops --smt-only " +
+      "--var-suffix correct ";
+  runBmcToSmt2(bmcCmdCorrect, filename + funcName + ".smt2",
+               funcName + " correct trace");
 
   // auto mod = parseIRFile("original.ll", err, ctx);
   // outs() << *funcModule;
 
-  // run_command("../../llvmbmc ../original.ll --dump-solver-query -f main");
-  // run_command("cp /tmp/test.smt2 ../correct.smt2");
   struct FaultEntry {
     FaultModel model;
     const char *name;
@@ -1360,13 +1394,14 @@ int main(int argc, char **argv) {
 
     dump_module(*cloned, llFile);
     outs() << "Wrote " << llFile << "\n";
-    std::string bmcCmdFaulty = "../llvmbmc " + llFile +
-                               " --smt-only "
-
-                               "-f main --var-suffix faulty ";
-    // run_command(bmcCmdFaulty);
-    // run_command("cp /tmp/test.smt2 " + smt2File);
+    std::string bmcCmdFaulty =
+        "../llvmbmc " + bmcInputFor(llFile, funcName) +
+        " -f main -u 1 -b --memory-granularity 8 -n --fold-readonly-globals "
+        "--rewrite-mem-loops --smt-only " +
+        "--var-suffix faulty ";
+    runBmcToSmt2(bmcCmdFaulty, smt2File,
+                 funcName + " line " + argv[3] + " " + fe.name);
   }
 
-  return 0;
+  return bmcExitCode();
 }
