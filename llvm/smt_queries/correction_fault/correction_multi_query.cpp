@@ -40,6 +40,12 @@ void correction_for_secret(const FunctionSetup &S, const FaultJob &J,
                            Budget &B, size_t si,
                            vector<vector<CorrCell>> &cells) {
   long s = S.cfg.secretValues[si];
+  for (size_t oi = 0; oi < S.outputs().size(); oi++)
+    cells[oi].assign(num_positions(S, S.outputs()[oi]), CorrCell{});
+  if (B.exhausted()) {
+    B.skipped++;
+    return; // all Unknown
+  }
   Instance I(S.cfg, B);
   I.add_trace(S.correct, "C");
   I.add_trace(J.trace, "F");
@@ -48,12 +54,16 @@ void correction_for_secret(const FunctionSetup &S, const FaultJob &J,
 
   vector<vector<z3::expr>> delta(S.outputs().size());
   for (size_t oi = 0; oi < S.outputs().size(); oi++) {
-    cells[oi].assign(num_positions(S, S.outputs()[oi]), CorrCell{});
     for (uint64_t pos = 0; pos < cells[oi].size(); pos++)
       delta[oi].push_back(
-          I.delta(S.correct, "C", J.trace, "F", S.outputs()[oi], pos));
+          word_unaffected(S, J, S.outputs()[oi], pos)
+              ? I.ctx.bv_val(0, Instance::delta_bits(S.outputs()[oi]))
+              : I.delta(S.correct, "C", J.trace, "F", S.outputs()[oi], pos));
   }
 
+  if (const char *dir = std::getenv("DILITHIUM_SMT_DUMP"))
+    if (si == 0) // debugging aid: one whole solver instance
+      std::ofstream(string(dir) + "/instance_s0.smt2") << I.slv.to_smt2();
   z3::check_result r = I.check();
   if (r == z3::unsat)
     throw runtime_error("s=" + to_string(s) +
@@ -109,6 +119,8 @@ void correction_for_secret(const FunctionSetup &S, const FaultJob &J,
     }
     // Timeout (or no progress): one check per remaining position.
     for (auto &k : cand) {
+      if (I.budget_exhausted())
+        break; // the rest stay Unknown
       I.slv.push();
       I.slv.add(differs(k.first, k.second));
       z3::check_result r1 = I.check();
@@ -145,6 +157,15 @@ string run_fault(const FunctionSetup &S, const string &path) {
             "once _correct/_faulty is normalized -- the fault is not encoded "
             "in the SMT file; check trace generation for this fault site.\n";
 
+  {
+    size_t same = 0, total = 0;
+    for (auto &o : S.outputs())
+      for (uint64_t w = 0; w < num_positions(S, o); w++, total++)
+        same += word_unaffected(S, J, o, w);
+    cout << "[i] " << same << "/" << total
+         << " output word(s) compile to the same expression in both traces "
+            "(unaffected by the fault, settled without the solver)\n";
+  }
   Budget B(S.opts.timeoutMs, S.opts.faultTimeoutS);
   auto t0 = std::chrono::steady_clock::now();
 

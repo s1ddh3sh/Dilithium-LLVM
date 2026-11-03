@@ -211,7 +211,7 @@ int main(int argc, char **argv) {
 
   SmallString<256> outDir(sys::path::parent_path(fnFile));
 
-  sys::path::append(outDir, "full_kyber");
+  sys::path::append(outDir, "full_dilithium");
 
   std::error_code EC = sys::fs::create_directories(outDir);
   if (EC) {
@@ -221,8 +221,8 @@ int main(int argc, char **argv) {
 
   std::string fnStem = sys::path::stem(fnFile).str();
 
-  // Construct output filename: kyber_<fnFileStem>.ll
-  std::string outName = "kyber_" + fnStem + ".ll";
+  // Construct output filename: dilithium_<fnFileStem>.ll
+  std::string outName = "dilithium_" + fnStem + ".ll";
 
   // Construct full output path
   SmallString<256> outFile(outDir);

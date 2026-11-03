@@ -1662,6 +1662,33 @@ int main(int argc, char **argv) {
         // MPM.addPass(ModuleInlinerPass(IP));
       }
 
+      // The same simplify + unroll pipeline as the correct module: this
+      // module was cloned before it ran, so every loop the skip pass did not
+      // unroll itself (all loops in callees, e.g. poly_add's 256-iteration
+      // loop, and the target's own loops after DirectFuncSkip) would reach
+      // llvmbmc rolled -- and `-u 1` models only one iteration of them,
+      // leaving the faulty trace's memory unconstrained past it.
+      {
+        FunctionPassManager FPM;
+        FPM.addPass(PromotePass());
+        FPM.addPass(SCCPPass());
+        FPM.addPass(CorrelatedValuePropagationPass());
+        FPM.addPass(InstCombinePass());
+        FPM.addPass(SimplifyCFGPass());
+        MPM.addPass(createModuleToFunctionPassAdaptor(std::move(FPM)));
+      }
+      {
+        FunctionPassManager FPM;
+        FPM.addPass(LoopSimplifyPass());
+        FPM.addPass(LCSSAPass());
+        FPM.addPass(createFunctionToLoopPassAdaptor(LoopRotatePass()));
+        FPM.addPass(createFunctionToLoopPassAdaptor(IndVarSimplifyPass()));
+        FPM.addPass(LabeledUnrollPass());
+        FPM.addPass(SCCPPass());
+        FPM.addPass(PromotePass());
+        MPM.addPass(createModuleToFunctionPassAdaptor(std::move(FPM)));
+      }
+
       MPM.addPass(GlobalOptPass());
     });
     replaceMemoryIntrinsics(*preUnrollClone, *module);

@@ -49,8 +49,12 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <exception>
+#include <functional>
+#include <iomanip>
 #include <iostream>
 #include <map>
+#include <pthread.h>
 #include <mutex>
 #include <regex>
 #include <set>
@@ -1044,6 +1048,15 @@ inline void print_config(const FuncConfig &cfg, std::ostream &o) {
 
 struct PreparedTrace {
   string text;     // declarations + asserts, no commands
+  // compile_trace(): text holds only the outputs' cone of influence, output
+  // byte k of region R is the symbol __ob_R_k_<sfx>; fullText is the
+  // original (for traces_identical()).
+  bool compiled = false;
+  string fullText;
+  // Per output region, a structural hash of every compiled output byte
+  // (symbol names with _correct/_faulty stripped): equal hashes in the
+  // correct and the faulty trace = the same function of the inputs.
+  map<string, vector<uint64_t>> outHash;
   string finalMem; // Final_Memory symbol (pre-renaming)
   map<string, string> inArray; // input region -> symbolic array name
   // scalar output anchor -> (final SSA bit-vector symbol, width): llvmbmc
@@ -1407,6 +1420,381 @@ inline PreparedTrace prepare_trace(const string &raw, const TraceLayout &L,
   return P;
 }
 
+// =====================================================================
+// Trace compilation: done once per trace, so that the solver never sees the
+// memory SSA chain.
+//
+// llvmbmc's trace is a list of definitions `(= sym expr)` -- one per memory
+// version (c_<k>_Global_M = store(... c_<k-1> ...)), one per register, plus
+// thousands of spec_<N> booleans (its own UB/overflow properties) that no
+// output depends on. With the tactic solver every check() re-preprocesses
+// all of it, for both traces of every copy. Here every definition is
+// substituted into the output bytes instead, resolving each load
+// select(mem, <constant address>) straight through the store chain (and
+// through the zero-fill lambdas), with constant folding on the way. Only the
+// cone of influence of the outputs survives; the result is re-emitted as
+// SMT-LIB text
+//   (= __ob_<region>_<byte>_<sfx> <expr over the inputs>)
+// so the rest of the pipeline (renaming per copy, input binding) is
+// unchanged.
+// =====================================================================
+
+// Name of the byte symbol standing for select(<array>, addr) in a compiled
+// trace (array = an input array __in_* or the initial memory).
+inline string cell_name(const string &array, uint64_t addr) {
+  return "__cell_" + to_string(addr) + "_" + array;
+}
+
+class TraceCompiler {
+public:
+  TraceCompiler(z3::context &c) : c_(c) {}
+
+  // Definitions and other (constraint) assertions of the parsed trace.
+  void load(const z3::expr_vector &asserts) {
+    for (unsigned i = 0; i < asserts.size(); i++) {
+      z3::expr a = asserts[i];
+      if (a.is_app() && a.decl().decl_kind() == Z3_OP_EQ &&
+          is_symbol(a.arg(0)) && !defs_.count(a.arg(0).id())) {
+        defs_.emplace(a.arg(0).id(), a.arg(1));
+        continue;
+      }
+      if (a.is_true())
+        continue;
+      constraints_.push_back(a);
+    }
+  }
+
+  z3::expr rebuild(const z3::expr &e) {
+    auto m = memo_.find(e.id());
+    if (m != memo_.end())
+      return m->second;
+    z3::expr r = e;
+    if (is_symbol(e)) {
+      auto d = defs_.find(e.id());
+      if (d != defs_.end())
+        r = rebuild(d->second);
+    } else if (e.is_quantifier()) {
+      z3::expr body = rebuild(e.body());
+      Z3_ast b = body;
+      r = z3::expr(c_, Z3_update_term(c_, e, 1, &b));
+    } else if (e.is_app() && e.num_args() > 0) {
+      Z3_decl_kind k = e.decl().decl_kind();
+      if (k == Z3_OP_SELECT && e.num_args() == 2) {
+        z3::expr addr = rebuild(e.arg(1));
+        if (addr.is_numeral())
+          r = select(e.arg(0), addr.get_numeral_uint64());
+        else
+          r = z3::select(rebuild(e.arg(0)), addr);
+      } else if (k == Z3_OP_ITE) {
+        z3::expr cnd = rebuild(e.arg(0));
+        if (cnd.is_true())
+          r = rebuild(e.arg(1));
+        else if (cnd.is_false())
+          r = rebuild(e.arg(2));
+        else
+          r = z3::ite(cnd, rebuild(e.arg(1)), rebuild(e.arg(2)));
+      } else {
+        std::vector<Z3_ast> args;
+        bool changed = false, allValues = true;
+        vector<z3::expr> keep;
+        for (unsigned i = 0; i < e.num_args(); i++) {
+          z3::expr a = rebuild(e.arg(i));
+          changed |= a.id() != e.arg(i).id();
+          allValues &= a.is_numeral() || a.is_true() || a.is_false();
+          keep.push_back(a);
+          args.push_back(a);
+        }
+        if (changed)
+          r = z3::expr(c_, Z3_update_term(c_, e, (unsigned)args.size(),
+                                          args.data()));
+        // Constant folding (e.g. the zero-fill lambda's range check once
+        // its cell is a known address).
+        if (allValues && !r.is_array())
+          r = r.simplify();
+      }
+    }
+    memo_.emplace(e.id(), r);
+    return r;
+  }
+
+  // select(mem, addr) for an UNREBUILT array expression and a constant
+  // address, resolved through stores / lambdas / ite of the memory SSA.
+  z3::expr select(const z3::expr &memIn, uint64_t addr) {
+    auto key = std::make_pair(memIn.id(), addr);
+    auto m = selMemo_.find(key);
+    if (m != selMemo_.end())
+      return m->second;
+    z3::expr mem = memIn;
+    z3::expr r = c_.bv_val(0, 8);
+    while (true) {
+      if (is_symbol(mem)) {
+        auto d = defs_.find(mem.id());
+        if (d == defs_.end()) {
+          // Initial memory / __in_* array: one plain byte symbol per cell,
+          // so the compiled formula stays pure QF_BV (no array theory).
+          r = c_.bv_const(cell_name(mem.decl().name().str(), addr).c_str(), 8);
+          break;
+        }
+        // The version's own stores, indexed once.
+        const VersionIndex &vi = index(mem.id(), d->second);
+        auto hit = vi.byAddr.find(addr);
+        if (hit != vi.byAddr.end()) {
+          r = rebuild(hit->second);
+          break;
+        }
+        mem = vi.base;
+        continue;
+      }
+      if (mem.is_app() && mem.decl().decl_kind() == Z3_OP_STORE) {
+        z3::expr a = rebuild(mem.arg(1));
+        if (!a.is_numeral()) {
+          r = z3::select(rebuild(mem), c_.bv_val(addr, 64));
+          break;
+        }
+        if (a.get_numeral_uint64() == addr) {
+          r = rebuild(mem.arg(2));
+          break;
+        }
+        mem = mem.arg(0);
+        continue;
+      }
+      if (mem.is_lambda()) {
+        z3::expr_vector to(c_);
+        to.push_back(c_.bv_val(addr, 64));
+        r = rebuild(mem.body().substitute(to));
+        break;
+      }
+      if (mem.is_app() && mem.decl().decl_kind() == Z3_OP_ITE) {
+        z3::expr cnd = rebuild(mem.arg(0));
+        if (cnd.is_true()) {
+          mem = mem.arg(1);
+          continue;
+        }
+        if (cnd.is_false()) {
+          mem = mem.arg(2);
+          continue;
+        }
+        r = z3::ite(cnd, select(mem.arg(1), addr), select(mem.arg(2), addr));
+        break;
+      }
+      r = z3::select(rebuild(mem), c_.bv_val(addr, 64));
+      break;
+    }
+    selMemo_.emplace(key, r);
+    return r;
+  }
+
+  const vector<z3::expr> &constraints() const { return constraints_; }
+
+  // Structural hash of a (rebuilt) expression, independent of the trace's
+  // _correct/_faulty suffix.
+  uint64_t shash(const z3::expr &e) {
+    auto m = hashMemo_.find(e.id());
+    if (m != hashMemo_.end())
+      return m->second;
+    uint64_t h;
+    if (e.is_numeral()) {
+      h = mix(std::hash<string>{}(e.get_decimal_string(0)),
+              e.is_bv() ? e.get_sort().bv_size() : 0);
+    } else if (e.is_app()) {
+      z3::func_decl d = e.decl();
+      if (d.decl_kind() == Z3_OP_UNINTERPRETED) {
+        string n = d.name().str();
+        for (const char *sfx : {"_correct", "_faulty"})
+          if (ends_with(n, sfx))
+            n.resize(n.size() - strlen(sfx));
+        h = mix(std::hash<string>{}(n), e.num_args());
+      } else {
+        auto dh = declHash_.find(d.id());
+        if (dh == declHash_.end())
+          dh = declHash_
+                   .emplace(d.id(), std::hash<string>{}(Z3_func_decl_to_string(
+                                        c_, d)))
+                   .first;
+        h = dh->second;
+      }
+      for (unsigned i = 0; i < e.num_args(); i++)
+        h = mix(h, shash(e.arg(i)));
+    } else {
+      h = std::hash<string>{}(e.to_string()); // quantifiers / vars: rare
+    }
+    hashMemo_.emplace(e.id(), h);
+    return h;
+  }
+
+private:
+  struct VersionIndex {
+    std::unordered_map<uint64_t, z3::expr> byAddr; // latest store wins
+    z3::expr base;
+    VersionIndex(z3::context &c) : base(c) {}
+  };
+
+  z3::context &c_;
+  std::unordered_map<unsigned, z3::expr> defs_;
+  std::unordered_map<unsigned, z3::expr> memo_;
+  std::map<pair<unsigned, uint64_t>, z3::expr> selMemo_;
+  std::unordered_map<unsigned, VersionIndex> index_;
+  vector<z3::expr> constraints_;
+  std::unordered_map<unsigned, uint64_t> hashMemo_, declHash_;
+
+  static uint64_t mix(uint64_t h, uint64_t v) {
+    h ^= v + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
+    return h * 0xff51afd7ed558ccdULL;
+  }
+
+  static bool is_symbol(const z3::expr &e) {
+    return e.is_app() && e.num_args() == 0 &&
+           e.decl().decl_kind() == Z3_OP_UNINTERPRETED;
+  }
+
+  const VersionIndex &index(unsigned id, const z3::expr &def) {
+    auto it = index_.find(id);
+    if (it != index_.end())
+      return it->second;
+    VersionIndex vi(c_);
+    z3::expr node = def;
+    while (node.is_app() && node.decl().decl_kind() == Z3_OP_STORE) {
+      z3::expr a = rebuild(node.arg(1));
+      if (!a.is_numeral())
+        break;
+      vi.byAddr.emplace(a.get_numeral_uint64(), node.arg(2));
+      node = node.arg(0);
+    }
+    vi.base = node;
+    return index_.emplace(id, std::move(vi)).first->second;
+  }
+};
+
+// Name of the compiled output byte `pos` of `o` (before per-copy renaming).
+inline string out_byte_name(const OutputBuf &o, uint64_t pos, bool faulty) {
+  return "__ob_" + o.region + "_" + to_string(pos) +
+         (faulty ? "_faulty" : "_correct");
+}
+
+// Runs f on a thread with a large stack: the substitution recurses along
+// the data dependencies of the whole trace.
+inline void with_big_stack(const std::function<void()> &f) {
+  pthread_attr_t attr;
+  pthread_attr_init(&attr);
+  pthread_attr_setstacksize(&attr, (size_t)1 << 30);
+  struct Arg {
+    const std::function<void()> *f;
+    std::exception_ptr err;
+  } arg{&f, nullptr};
+  pthread_t th;
+  auto run = [](void *p) -> void * {
+    Arg *a = (Arg *)p;
+    try {
+      (*a->f)();
+    } catch (...) {
+      a->err = std::current_exception();
+    }
+    return nullptr;
+  };
+  if (pthread_create(&th, &attr, run, &arg) != 0) {
+    pthread_attr_destroy(&attr);
+    f(); // fall back to the caller's stack
+    return;
+  }
+  pthread_join(th, nullptr);
+  pthread_attr_destroy(&attr);
+  if (arg.err)
+    std::rethrow_exception(arg.err);
+}
+
+// Replaces P.text by the compiled cone of influence of every output byte.
+// On failure P is left as it is (the solver then works on the full trace).
+inline void compile_trace(PreparedTrace &P, const FuncConfig &cfg,
+                          bool faulty) {
+  auto t0 = std::chrono::steady_clock::now();
+  string text;
+  std::unordered_set<string> symbols;
+  map<string, vector<uint64_t>> hashes;
+  size_t nOut = 0;
+  try {
+    with_big_stack([&] {
+      z3::context c;
+      z3::expr_vector asserts = c.parse_string(P.text.c_str());
+      TraceCompiler tc(c);
+      tc.load(asserts);
+      z3::expr_vector all(c);
+      for (auto &k : tc.constraints()) {
+        z3::expr r = tc.rebuild(k);
+        if (!r.is_true())
+          all.push_back(r);
+      }
+      for (auto &o : cfg.outputs) {
+        auto sc = P.scalarFinal.find(o.region);
+        for (uint64_t pos = 0; pos < o.length; pos++) {
+          z3::expr v = c.bv_val(0, 8);
+          if (sc != P.scalarFinal.end()) {
+            if (8 * (pos + 1) <= sc->second.second) {
+              z3::expr s = tc.rebuild(
+                  c.bv_const(sc->second.first.c_str(), sc->second.second));
+              v = sc->second.second == 8
+                      ? s
+                      : s.extract((unsigned)(8 * pos + 7), (unsigned)(8 * pos));
+            }
+          } else {
+            z3::expr fm = c.constant(
+                P.finalMem.c_str(),
+                c.array_sort(c.bv_sort(64), c.bv_sort(8)));
+            v = tc.select(fm, o.start + pos);
+          }
+          string nm = out_byte_name(o, pos, faulty);
+          hashes[o.region].push_back(tc.shash(v));
+          all.push_back(c.bv_const(nm.c_str(), 8) == v);
+          nOut++;
+        }
+      }
+      // One conjunction, so shared subterms are let-bound once.
+      z3::solver s(c);
+      s.add(z3::mk_and(all));
+      text = s.to_smt2();
+      size_t cs = text.rfind("(check-sat)");
+      if (cs != string::npos)
+        text.erase(cs);
+      static const std::regex decl(R"(\(declare-fun\s+(\|[^|]*\||[^\s()]+))");
+      for (auto it = std::sregex_iterator(text.begin(), text.end(), decl);
+           it != std::sregex_iterator(); ++it)
+        symbols.insert((*it)[1].str());
+    });
+  } catch (const z3::exception &e) {
+    P.log.push_back(string("trace compilation failed (z3: ") + e.msg() +
+                    ") -- solving on the full trace");
+    return;
+  } catch (const std::exception &e) {
+    P.log.push_back(string("trace compilation failed (") + e.what() +
+                    ") -- solving on the full trace");
+    return;
+  }
+  for (auto &kv : P.inArray)
+    symbols.insert(kv.second);
+  double secs =
+      std::chrono::duration<double>(std::chrono::steady_clock::now() - t0)
+          .count();
+  std::ostringstream m;
+  m << "compiled: " << P.text.size() / 1024 << " KB trace -> "
+    << text.size() / 1024 << " KB over the inputs (" << nOut
+    << " output byte(s), " << std::fixed << std::setprecision(1) << secs
+    << " s)";
+  P.log.push_back(m.str());
+  if (const char *dir = std::getenv("DILITHIUM_SMT_DUMP")) {
+    // Debugging aid: the compiled formula of each trace.
+    string f = string(dir) + "/" + (faulty ? "faulty" : "correct") + "_" +
+               to_string(std::hash<string>{}(P.fullText.empty() ? P.text
+                                                                 : P.fullText) %
+                         100000) +
+               ".smt2";
+    std::ofstream(f) << text;
+  }
+  P.fullText.swap(P.text);
+  P.text.swap(text);
+  P.symbols.swap(symbols);
+  P.outHash.swap(hashes);
+  P.compiled = true;
+}
+
 // Renames every declared symbol to <symbol>__<tag>, so several copies of the
 // same trace can live in one solver.
 inline string rename_copy(const PreparedTrace &P, const string &tag) {
@@ -1454,7 +1842,8 @@ inline bool traces_identical(const PreparedTrace &c, const PreparedTrace &f) {
     }
     return out;
   };
-  return norm(c.text, "_correct") == norm(f.text, "_faulty");
+  return norm(c.compiled ? c.fullText : c.text, "_correct") ==
+         norm(f.compiled ? f.fullText : f.text, "_faulty");
 }
 
 // =====================================================================
@@ -1507,6 +1896,9 @@ public:
   // try_for bounds the whole tactic pipeline: the solver's own "timeout"
   // parameter is not honoured by every tactic.
   static z3::solver make_solver(z3::context &c, unsigned timeoutMs) {
+    const char *mode = std::getenv("DILITHIUM_SMT_SOLVER");
+    if (mode && string(mode) == "incremental")
+      return z3::solver(c);
     z3::tactic pre = z3::tactic(c, "simplify") &
                      z3::tactic(c, "propagate-values") &
                      z3::tactic(c, "solve-eqs") & z3::tactic(c, "simplify");
@@ -1523,6 +1915,8 @@ public:
     p.set("timeout", budget.timeoutMs);
     slv.set(p);
   }
+
+  bool budget_exhausted() const { return budget_.exhausted(); }
 
   // slv.check() under the time limits; a timeout or a skipped check is
   // UNKNOWN.
@@ -1642,6 +2036,16 @@ public:
                   bytes[i]);
         continue;
       }
+      if (P.compiled) {
+        // Byte symbols of the compiled trace; a byte no output depends on
+        // has none.
+        for (uint64_t i = 0; i < bytes.size(); i++) {
+          string cell = cell_name(P.inArray.at(in.region), in.start + i);
+          if (P.symbols.count(cell))
+            slv.add(ctx.bv_const((cell + "__" + tag).c_str(), 8) == bytes[i]);
+        }
+        continue;
+      }
       z3::expr arr = mem(P.inArray.at(in.region) + "__" + tag);
       for (uint64_t i = 0; i < bytes.size(); i++)
         slv.add(z3::select(arr, ctx.bv_val((uint64_t)(in.start + i), 64)) ==
@@ -1651,6 +2055,12 @@ public:
 
   z3::expr out_byte(const PreparedTrace &P, const string &tag,
                     const OutputBuf &o, uint64_t pos) {
+    if (P.compiled) {
+      // The faulty copy's names carry _faulty, the correct one's _correct.
+      bool faulty = P.symbols.count(out_byte_name(o, pos, true)) > 0;
+      return ctx.bv_const((out_byte_name(o, pos, faulty) + "__" + tag).c_str(),
+                          8);
+    }
     auto sc = P.scalarFinal.find(o.region);
     if (sc != P.scalarFinal.end()) {
       if (8 * (pos + 1) > sc->second.second)
@@ -1788,9 +2198,9 @@ struct Options {
   long long positions = -1;
   unsigned jobs = 16;
   unsigned timeoutMs = 30000;   // per solver check
-  // Per faulty trace, 0 = unlimited. Larger than Kyber's 600: stage 1 alone
-  // is ~10 min for a 1024-word (int32) output over 256 secret values.
-  unsigned faultTimeoutS = 3600;
+  // Per faulty trace, 0 = unlimited. A hard stop: once spent, no further
+  // solver instance is built and every open position is reported UNKNOWN.
+  unsigned faultTimeoutS = 1800;
   bool verbose = false;
 };
 
@@ -1805,7 +2215,7 @@ inline string usage(const string &prog) {
          "       [--dilithium-mode 2|3|5 (default: from the name, else 2)]\n"
          "       [--fault SUBSTR] [--positions N] [--jobs N]\n"
          "       [--timeout MS (per check, default 30000)]\n"
-         "       [--fault-timeout S (per faulty trace, default 3600, 0 = none)]\n"
+         "       [--fault-timeout S (per faulty trace, default 1800, 0 = none)]\n"
          "       [--test-dir DIR] [--dilithium-json PATH] [--verbose]\n"
          "  secret-buf / eph_secret / fixed-scalars come from dilithium.json,\n"
          "  layout from <test-dir>/<fn>/qemu_witness.json and "
@@ -1916,6 +2326,7 @@ inline FunctionSetup load_function(const Options &opts) {
   print_config(S.cfg, std::cout);
 
   S.correct = prepare_trace(raw, L, S.cfg, false);
+  compile_trace(S.correct, S.cfg, false);
   for (auto &l : S.correct.log)
     std::cout << "[trace] " << l << "\n";
 
@@ -1958,7 +2369,26 @@ inline FaultJob load_fault(const FunctionSetup &S, const string &path) {
   TraceLayout Lf = parse_trace_layout(raw);
   check_layouts_match(S.layout, Lf);
   J.trace = prepare_trace(raw, Lf, S.cfg, true);
+  compile_trace(J.trace, S.cfg, true);
   return J;
+}
+
+// True if output word w of o is provably unaffected by the fault: every
+// byte compiles to the same expression over the inputs in both traces
+// (so it is ineffective for every s and p, with Delta = 0).
+inline bool word_unaffected(const FunctionSetup &S, const FaultJob &J,
+                            const OutputBuf &o, uint64_t w) {
+  if (!S.correct.compiled || !J.trace.compiled)
+    return false;
+  auto c = S.correct.outHash.find(o.region);
+  auto f = J.trace.outHash.find(o.region);
+  if (c == S.correct.outHash.end() || f == J.trace.outHash.end())
+    return false;
+  for (uint64_t b = w * o.wordSize; b < (w + 1) * o.wordSize; b++)
+    if (b >= c->second.size() || b >= f->second.size() ||
+        c->second[b] != f->second[b])
+      return false;
+  return true;
 }
 
 // Number of output words analysed -- as early_stop_sweep_unicorn.py: the

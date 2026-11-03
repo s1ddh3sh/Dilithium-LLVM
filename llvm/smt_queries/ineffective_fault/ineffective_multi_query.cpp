@@ -143,6 +143,10 @@ void resolve_flags(Instance &I, const vector<vector<z3::expr>> &d,
         Tri &t = flag(which, u.first, u.second);
         if (t != T_UNSET)
           continue;
+        if (I.budget_exhausted()) {
+          t = T_UNK;
+          continue;
+        }
         I.slv.push();
         I.slv.add(goal(which, u.first, u.second));
         z3::check_result rr = I.check();
@@ -169,6 +173,12 @@ void flags_for_secret(const FunctionSetup &S, const FaultJob &J, Budget &B,
                       vector<Pin> *pinsOut) {
   const FuncConfig &cfg = S.cfg;
   long s = cfg.secretValues[si];
+  for (size_t oi = 0; oi < S.outputs().size(); oi++)
+    flags[oi].assign(num_positions(S, S.outputs()[oi]), PosFlags{});
+  if (B.exhausted()) {
+    B.skipped++;
+    return; // every flag stays UNSET -> the positions end up UNKNOWN
+  }
   Instance I(cfg, B, pin);
   I.add_trace(S.correct, "C");
   I.add_trace(J.trace, "F");
@@ -178,10 +188,16 @@ void flags_for_secret(const FunctionSetup &S, const FaultJob &J, Budget &B,
 
   vector<vector<z3::expr>> d(S.outputs().size());
   for (size_t oi = 0; oi < S.outputs().size(); oi++) {
-    flags[oi].assign(num_positions(S, S.outputs()[oi]), PosFlags{});
-    for (uint64_t pos = 0; pos < flags[oi].size(); pos++)
+    for (uint64_t pos = 0; pos < flags[oi].size(); pos++) {
+      if (word_unaffected(S, J, S.outputs()[oi], pos)) {
+        // Same expression in both traces: settled without the solver.
+        d[oi].push_back(I.ctx.bool_val(true));
+        flags[oi][pos] = {T_YES, T_NO};
+        continue;
+      }
       d[oi].push_back(ineffective(I, S.correct, "C", J.trace, "F",
                                   S.outputs()[oi], pos));
+    }
   }
 
   z3::check_result r = I.check();
@@ -301,6 +317,15 @@ string run_fault(const FunctionSetup &S, const string &path) {
             "once _correct/_faulty is normalized -- the fault is not encoded "
             "in the SMT file; check trace generation for this fault site.\n";
 
+  {
+    size_t same = 0, total = 0;
+    for (auto &o : S.outputs())
+      for (uint64_t w = 0; w < num_positions(S, o); w++, total++)
+        same += word_unaffected(S, J, o, w);
+    cout << "[i] " << same << "/" << total
+         << " output word(s) compile to the same expression in both traces "
+            "(unaffected by the fault, settled without the solver)\n";
+  }
   Budget B(S.opts.timeoutMs, S.opts.faultTimeoutS);
   auto t0 = std::chrono::steady_clock::now();
   auto elapsed = [&] {
