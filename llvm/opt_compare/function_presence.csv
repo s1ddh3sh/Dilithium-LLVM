@@ -1,0 +1,99 @@
+function,O0,Os,O3,dropped_at
+KeccakF1600_StatePermute,swept,swept,swept,
+keccak_absorb,swept,swept,absent (inlined away),O3
+keccak_absorb_once,swept,swept,swept,
+keccak_finalize,swept,absent (inlined away),absent (inlined away),"Os,O3"
+keccak_init,swept,swept,absent (inlined away),O3
+keccak_squeeze,swept,swept,absent (inlined away),O3
+keccak_squeezeblocks,swept,swept,absent (inlined away),O3
+load64,swept,absent (inlined away),absent (inlined away),"Os,O3"
+pqcrystals_dilithium2_ref,swept,swept,absent (inlined away),O3
+pqcrystals_dilithium2_ref_caddq,swept,absent (inlined away),absent (inlined away),"Os,O3"
+pqcrystals_dilithium2_ref_decompose,swept,absent (inlined away),absent (inlined away),"Os,O3"
+pqcrystals_dilithium2_ref_dilithium_shake128_stream_init,swept,swept,absent (inlined away),O3
+pqcrystals_dilithium2_ref_dilithium_shake256_stream_init,swept,swept,absent (inlined away),O3
+pqcrystals_dilithium2_ref_invntt_tomont,swept,swept,swept,
+pqcrystals_dilithium2_ref_keypair,swept,swept,swept,
+pqcrystals_dilithium2_ref_make_hint,swept,absent (inlined away),absent (inlined away),"Os,O3"
+pqcrystals_dilithium2_ref_montgomery_reduce,swept,absent (inlined away),absent (inlined away),"Os,O3"
+pqcrystals_dilithium2_ref_ntt,swept,swept,swept,
+pqcrystals_dilithium2_ref_open,swept,swept,absent (inlined away),O3
+pqcrystals_dilithium2_ref_pack_pk,swept,swept,swept,
+pqcrystals_dilithium2_ref_pack_sig,swept,swept,swept,
+pqcrystals_dilithium2_ref_pack_sk,swept,swept,swept,
+pqcrystals_dilithium2_ref_poly_add,swept,absent (inlined away),absent (inlined away),"Os,O3"
+pqcrystals_dilithium2_ref_poly_caddq,swept,absent (inlined away),absent (inlined away),"Os,O3"
+pqcrystals_dilithium2_ref_poly_challenge,swept,swept,swept,
+pqcrystals_dilithium2_ref_poly_chknorm,swept,absent (inlined away),absent (inlined away),"Os,O3"
+pqcrystals_dilithium2_ref_poly_decompose,swept,swept,absent (inlined away),O3
+pqcrystals_dilithium2_ref_poly_invntt_tomont,swept,absent (inlined away),absent (inlined away),"Os,O3"
+pqcrystals_dilithium2_ref_poly_make_hint,swept,absent (inlined away),absent (inlined away),"Os,O3"
+pqcrystals_dilithium2_ref_poly_ntt,swept,absent (inlined away),absent (inlined away),"Os,O3"
+pqcrystals_dilithium2_ref_poly_pointwise_montgomery,swept,absent (inlined away),absent (inlined away),"Os,O3"
+pqcrystals_dilithium2_ref_poly_power2round,swept,absent (inlined away),absent (inlined away),"Os,O3"
+pqcrystals_dilithium2_ref_poly_reduce,swept,absent (inlined away),absent (inlined away),"Os,O3"
+pqcrystals_dilithium2_ref_poly_shiftl,swept,absent (inlined away),absent (inlined away),"Os,O3"
+pqcrystals_dilithium2_ref_poly_sub,swept,absent (inlined away),absent (inlined away),"Os,O3"
+pqcrystals_dilithium2_ref_poly_uniform,swept,swept,swept,
+pqcrystals_dilithium2_ref_poly_uniform_eta,swept,swept,swept,
+pqcrystals_dilithium2_ref_poly_uniform_gamma1,swept,swept,swept,
+pqcrystals_dilithium2_ref_poly_use_hint,swept,absent (inlined away),absent (inlined away),"Os,O3"
+pqcrystals_dilithium2_ref_polyeta_pack,swept,swept,swept,
+pqcrystals_dilithium2_ref_polyeta_unpack,swept,swept,swept,
+pqcrystals_dilithium2_ref_polyt0_pack,swept,swept,swept,
+pqcrystals_dilithium2_ref_polyt0_unpack,swept,swept,swept,
+pqcrystals_dilithium2_ref_polyt1_pack,swept,swept,absent (inlined away),O3
+pqcrystals_dilithium2_ref_polyt1_unpack,swept,swept,absent (inlined away),O3
+pqcrystals_dilithium2_ref_polyvec_matrix_expand,swept,swept,swept,
+pqcrystals_dilithium2_ref_polyvec_matrix_pointwise_montgomery,swept,swept,absent (inlined away),O3
+pqcrystals_dilithium2_ref_polyveck_add,swept,swept,absent (inlined away),O3
+pqcrystals_dilithium2_ref_polyveck_caddq,swept,swept,absent (inlined away),O3
+pqcrystals_dilithium2_ref_polyveck_chknorm,swept,swept,absent (inlined away),O3
+pqcrystals_dilithium2_ref_polyveck_decompose,swept,swept,absent (inlined away),O3
+pqcrystals_dilithium2_ref_polyveck_invntt_tomont,swept,swept,absent (inlined away),O3
+pqcrystals_dilithium2_ref_polyveck_make_hint,swept,swept,swept,
+pqcrystals_dilithium2_ref_polyveck_ntt,swept,swept,absent (inlined away),O3
+pqcrystals_dilithium2_ref_polyveck_pack_w1,swept,swept,swept,
+pqcrystals_dilithium2_ref_polyveck_pointwise_poly_montgomery,swept,swept,swept,
+pqcrystals_dilithium2_ref_polyveck_power2round,swept,swept,absent (inlined away),O3
+pqcrystals_dilithium2_ref_polyveck_reduce,swept,swept,absent (inlined away),O3
+pqcrystals_dilithium2_ref_polyveck_shiftl,swept,swept,absent (inlined away),O3
+pqcrystals_dilithium2_ref_polyveck_sub,swept,swept,absent (inlined away),O3
+pqcrystals_dilithium2_ref_polyveck_uniform_eta,swept,swept,absent (inlined away),O3
+pqcrystals_dilithium2_ref_polyveck_use_hint,swept,swept,swept,
+pqcrystals_dilithium2_ref_polyvecl_add,swept,swept,absent (inlined away),O3
+pqcrystals_dilithium2_ref_polyvecl_chknorm,swept,swept,absent (inlined away),O3
+pqcrystals_dilithium2_ref_polyvecl_invntt_tomont,swept,swept,absent (inlined away),O3
+pqcrystals_dilithium2_ref_polyvecl_ntt,swept,swept,absent (inlined away),O3
+pqcrystals_dilithium2_ref_polyvecl_pointwise_acc_montgomery,swept,swept,swept,
+pqcrystals_dilithium2_ref_polyvecl_pointwise_poly_montgomery,swept,swept,absent (inlined away),O3
+pqcrystals_dilithium2_ref_polyvecl_reduce,swept,swept,absent (inlined away),O3
+pqcrystals_dilithium2_ref_polyvecl_uniform_eta,swept,swept,absent (inlined away),O3
+pqcrystals_dilithium2_ref_polyvecl_uniform_gamma1,swept,swept,absent (inlined away),O3
+pqcrystals_dilithium2_ref_polyw1_pack,swept,swept,absent (inlined away),O3
+pqcrystals_dilithium2_ref_polyz_pack,swept,swept,absent (inlined away),O3
+pqcrystals_dilithium2_ref_polyz_unpack,swept,swept,swept,
+pqcrystals_dilithium2_ref_power2round,swept,absent (inlined away),absent (inlined away),"Os,O3"
+pqcrystals_dilithium2_ref_reduce32,swept,absent (inlined away),absent (inlined away),"Os,O3"
+pqcrystals_dilithium2_ref_signature,swept,swept,absent (inlined away),O3
+pqcrystals_dilithium2_ref_signature_internal,swept,swept,swept,
+pqcrystals_dilithium2_ref_unpack_pk,swept,swept,swept,
+pqcrystals_dilithium2_ref_unpack_sig,swept,swept,swept,
+pqcrystals_dilithium2_ref_unpack_sk,swept,swept,swept,
+pqcrystals_dilithium2_ref_use_hint,swept,swept,absent (inlined away),O3
+pqcrystals_dilithium2_ref_verify,swept,swept,absent (inlined away),O3
+pqcrystals_dilithium2_ref_verify_internal,swept,swept,swept,
+pqcrystals_dilithium_fips202_ref_shake128_absorb,swept,absent (inlined away),absent (inlined away),"Os,O3"
+pqcrystals_dilithium_fips202_ref_shake128_finalize,swept,absent (inlined away),absent (inlined away),"Os,O3"
+pqcrystals_dilithium_fips202_ref_shake128_init,swept,absent (inlined away),absent (inlined away),"Os,O3"
+pqcrystals_dilithium_fips202_ref_shake128_squeezeblocks,swept,absent (inlined away),absent (inlined away),"Os,O3"
+pqcrystals_dilithium_fips202_ref_shake256,swept,swept,absent (inlined away),O3
+pqcrystals_dilithium_fips202_ref_shake256_absorb,swept,absent (inlined away),absent (inlined away),"Os,O3"
+pqcrystals_dilithium_fips202_ref_shake256_absorb_once,swept,absent (inlined away),absent (inlined away),"Os,O3"
+pqcrystals_dilithium_fips202_ref_shake256_finalize,swept,absent (inlined away),absent (inlined away),"Os,O3"
+pqcrystals_dilithium_fips202_ref_shake256_init,swept,absent (inlined away),absent (inlined away),"Os,O3"
+pqcrystals_dilithium_fips202_ref_shake256_squeeze,swept,absent (inlined away),absent (inlined away),"Os,O3"
+pqcrystals_dilithium_fips202_ref_shake256_squeezeblocks,swept,absent (inlined away),absent (inlined away),"Os,O3"
+randombytes,swept,swept,absent (inlined away),O3
+rej_eta,swept,swept,absent (inlined away),O3
+store64,swept,swept,absent (inlined away),O3

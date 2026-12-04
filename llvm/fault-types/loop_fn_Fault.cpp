@@ -55,6 +55,22 @@
 #include "json_parser.h"
 
 using namespace llvm;
+
+// Output suffix selected by the DIL_OPT environment variable, matching
+// llvm-gen.cpp / level_prop.cpp: unset -> tests_dilithium/ (unchanged),
+// O3 -> tests_dilithium_O3/, Os -> tests_dilithium_Os/.
+static std::string testsDir() {
+  std::string suffix;
+  if (const char *e = std::getenv("DIL_OPT")) {
+    std::string s(e);
+    if (s == "O3")
+      suffix = "_O3";
+    else if (s == "Os")
+      suffix = "_Os";
+  }
+  return "../../tests_dilithium" + suffix + "/";
+}
+
 static constexpr unsigned kMaxUnrollTripCount = 2000;
 enum FaultMode { LOOP_SKIP = 0, FUNC_SKIP = 1 };
 static Instruction *getInstByIndex(Function &F, unsigned targetInst) {
@@ -1512,14 +1528,14 @@ int main(int argc, char **argv) {
     return 1;
   }
   std::string original =
-      "../../tests_dilithium/" + funcName + "/" + funcName + ".ll";
+      testsDir() + funcName + "/" + funcName + ".ll";
 
   dump_module(*funcModule, original);
   outs() << "Wrote" << original << "\n";
 
   // Clone and inject fault
   std::string faultyFile =
-      "../../tests_dilithium/" + funcName + "/loopOrFuncSkip/" + funcName;
+      testsDir() + funcName + "/loopOrFuncSkip/" + funcName;
   std::string outFile;
   if (mode == LOOP_SKIP) {
     auto faultModule = CloneModule(*funcModule);
@@ -1733,6 +1749,9 @@ int main(int argc, char **argv) {
     errs() << "Invalid mode. Use 0 or 1\n";
     return 1;
   }
+  // llvmbmc disabled: do not run the BMC->SMT translation. Only the fault
+  // .ll files above are written.
+  /*
   std::string bmcCmdCorrect =
       "../llvmbmc " + bmcInputFor(original, funcName) +
       " -f main -u 1 -b --memory-granularity 8 -n --fold-readonly-globals "
@@ -1744,8 +1763,10 @@ int main(int argc, char **argv) {
     targetSmt2.replace(dotPos, std::string::npos, ".smt2");
   }
   runBmcToSmt2(bmcCmdCorrect, targetSmt2, funcName + " correct trace");
+  */
 
   if (mode == LOOP_SKIP) {
+    /*
     std::string bmcCmdFaulty =
         "../llvmbmc " + bmcInputFor(faultyFile + "_loopSkip.ll", funcName) +
         " -f main -u 1 -b --memory-granularity 8 -n --fold-readonly-globals "
@@ -1753,6 +1774,7 @@ int main(int argc, char **argv) {
         "--var-suffix faulty ";
     runBmcToSmt2(bmcCmdFaulty, faultyFile + "_loopSkip.smt2",
                  funcName + " loop skip");
+    */
   } else {
     if (outFile.empty()) {
       // the faulty module failed verification above; nothing to translate
@@ -1762,6 +1784,7 @@ int main(int argc, char **argv) {
                               std::to_string(skipLine) + " -> invalid IR");
       return bmcExitCode();
     }
+    /*
     targetSmt2 = outFile;
     size_t dotPos = targetSmt2.find_last_of('.');
     if (dotPos != std::string::npos) {
@@ -1775,6 +1798,7 @@ int main(int argc, char **argv) {
     runBmcToSmt2(bmcCmdFaulty, targetSmt2,
                  funcName + " fnSkip " + skippedCalleeName + " line " +
                      std::to_string(skipLine));
+    */
   }
 
   return bmcExitCode();

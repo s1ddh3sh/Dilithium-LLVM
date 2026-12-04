@@ -15,6 +15,7 @@
 #include "llvm/IRReader/IRReader.h"
 #include "llvm/Linker/Linker.h"
 #include "llvm/Passes/PassBuilder.h"
+#include "llvm/Support/FileSystem.h"
 #include "llvm/Support/VirtualFileSystem.h"
 #include "llvm/Support/raw_ostream.h"
 #include "llvm/TargetParser/Host.h"
@@ -39,11 +40,32 @@
 #include <llvm-20/llvm/Analysis/InlineCost.h>
 #include <llvm-20/llvm/Transforms/IPO/ModuleInliner.h>
 
+#include <cstdlib>
 #include <memory>
 #include <string>
 #include <vector>
 
 using namespace llvm;
+
+// Optimisation level selector, shared across the IR-generation /
+// taint / fault stages via the DIL_OPT environment variable.
+//   DIL_OPT unset or anything else -> the original -O0 baseline pipeline,
+//                                      output to dilithium_IR/ (unchanged).
+//   DIL_OPT=O3                      -> -O3 pipeline, output to dilithium_IR_O3/.
+//   DIL_OPT=Os                      -> -Os pipeline, output to dilithium_IR_Os/.
+static std::string optLevelEnv() {
+  if (const char *e = std::getenv("DIL_OPT"))
+    return std::string(e);
+  return "";
+}
+static std::string optSuffix() {
+  std::string s = optLevelEnv();
+  if (s == "O3")
+    return "_O3";
+  if (s == "Os")
+    return "_Os";
+  return "";
+}
 
 static bool lowerIntrinsic(CallInst *CI) {
 
@@ -388,6 +410,19 @@ void prepare(std::unique_ptr<llvm::Module> &module) {
   PB.registerLoopAnalyses(LAM);
   PB.crossRegisterProxies(LAM, FAM, CGAM, MAM);
 
+  // DIL_OPT=O3 / Os: run the full stock LLVM pipeline at that level
+  // (inlining, unrolling, vectorisation, GVN, DCE, ...) instead of the
+  // hand-rolled -O0 cleanup below. The -O0 path is the default and is
+  // left byte-for-byte unchanged.
+  std::string opt = optLevelEnv();
+  if (opt == "O3" || opt == "Os") {
+    OptimizationLevel OL =
+        (opt == "O3") ? OptimizationLevel::O3 : OptimizationLevel::Os;
+    ModulePassManager MPM = PB.buildPerModuleDefaultPipeline(OL);
+    MPM.run(*module, MAM);
+    return;
+  }
+
   ModulePassManager MPM;
   MPM.addPass(GlobalOptPass());
 
@@ -515,7 +550,9 @@ int main(int argc, char **argv) {
 
 
     int bits = (dilithiumK == 2) ? 2 : (dilithiumK == 3) ? 3 : 5;
-    std::string outPath = "../../dilithium_IR/dilithium" + std::to_string(bits) + ".ll";
+    std::string outDir = std::string("../../dilithium_IR") + optSuffix();
+    llvm::sys::fs::create_directories(outDir);
+    std::string outPath = outDir + "/dilithium" + std::to_string(bits) + ".ll";
 
     std::error_code EC;
     llvm::raw_fd_ostream outFile(outPath, EC);

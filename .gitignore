@@ -11,4 +11,5 @@ tvecs5
 
 build/
 results
-tests_dilithium
+tests_dilithium*
+taintResults_*

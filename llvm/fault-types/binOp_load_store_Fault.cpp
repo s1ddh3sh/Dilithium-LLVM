@@ -44,6 +44,21 @@
 
 using namespace llvm;
 
+// Output suffix selected by the DIL_OPT environment variable, matching
+// llvm-gen.cpp / level_prop.cpp: unset -> tests_dilithium/ (unchanged),
+// O3 -> tests_dilithium_O3/, Os -> tests_dilithium_Os/.
+static std::string testsDir() {
+  std::string suffix;
+  if (const char *e = std::getenv("DIL_OPT")) {
+    std::string s(e);
+    if (s == "O3")
+      suffix = "_O3";
+    else if (s == "Os")
+      suffix = "_Os";
+  }
+  return "../../tests_dilithium" + suffix + "/";
+}
+
 static constexpr unsigned kMaxUnrollTripCount = 2000;
 
 void run_command(const std::string &cmd) {
@@ -1323,10 +1338,13 @@ int main(int argc, char **argv) {
       captureInstLocator(postPipelineInst, /*fallbackIndex=*/0);
 
   stripOutputAssertions(*funcModule);
-  std::string filename = "../../tests_dilithium/" + funcName + "/";
+  std::string filename = testsDir() + funcName + "/";
   // std::string filename = "../results/" + funcName + ".ll";
   dump_module(*funcModule, filename + funcName + ".ll");
   outs() << "Wrote" << filename << funcName << "\n";
+  // llvmbmc disabled: do not run the BMC->SMT translation. Only the fault
+  // .ll files are written.
+  /*
   std::string bmcCmdCorrect =
       "../llvmbmc " + bmcInputFor(filename + funcName + ".ll", funcName) +
       " -f main -u 1 -b --memory-granularity 8 -n --fold-readonly-globals "
@@ -1334,6 +1352,7 @@ int main(int argc, char **argv) {
       "--var-suffix correct ";
   runBmcToSmt2(bmcCmdCorrect, filename + funcName + ".smt2",
                funcName + " correct trace");
+  */
 
   // auto mod = parseIRFile("original.ll", err, ctx);
   // outs() << *funcModule;
@@ -1389,11 +1408,12 @@ int main(int argc, char **argv) {
 
     std::string llFile = filename + faultSubdir + funcName + "_line" + argv[3] +
                          "_" + fe.name + ".ll";
-    std::string smt2File = filename + faultSubdir + funcName + "_line" +
-                           argv[3] + "_" + fe.name + ".smt2";
-
     dump_module(*cloned, llFile);
     outs() << "Wrote " << llFile << "\n";
+    // llvmbmc disabled: fault .ll written above, no BMC->SMT translation.
+    /*
+    std::string smt2File = filename + faultSubdir + funcName + "_line" +
+                           argv[3] + "_" + fe.name + ".smt2";
     std::string bmcCmdFaulty =
         "../llvmbmc " + bmcInputFor(llFile, funcName) +
         " -f main -u 1 -b --memory-granularity 8 -n --fold-readonly-globals "
@@ -1401,6 +1421,7 @@ int main(int argc, char **argv) {
         "--var-suffix faulty ";
     runBmcToSmt2(bmcCmdFaulty, smt2File,
                  funcName + " line " + argv[3] + " " + fe.name);
+    */
   }
 
   return bmcExitCode();

@@ -7,15 +7,32 @@
 #include "llvm/IR/PassManager.h"
 #include "llvm/IRReader/IRReader.h"
 #include "llvm/Passes/PassBuilder.h"
+#include "llvm/Support/FileSystem.h"
 
 #include <llvm-20/llvm/Support/Casting.h>
 #include <llvm-20/llvm/Support/raw_ostream.h>
+#include <cstdlib>
 #include <map>
 #include <set>
 #include <vector>
 
 using namespace llvm;
 using namespace std;
+
+// Output suffix selected by the DIL_OPT environment variable, matching
+// llvm-gen.cpp: unset -> taintResults/ (unchanged), O3 -> taintResults_O3/,
+// Os -> taintResults_Os/. The input IR path is given on argv[1], so the
+// caller points it at the matching dilithium_IR_O3/Os/ build.
+static std::string optSuffix() {
+  if (const char *e = std::getenv("DIL_OPT")) {
+    std::string s(e);
+    if (s == "O3")
+      return "_O3";
+    if (s == "Os")
+      return "_Os";
+  }
+  return "";
+}
 
 enum class Level { Public = 0, EphSecret = 1, Secret = 2 };
 
@@ -122,12 +139,14 @@ private:
   }
 
   void dumpJSONs() {
+    std::string outDir = std::string("../../taintResults") + optSuffix();
+    llvm::sys::fs::create_directories(outDir);
     for (auto &[F, instMap] : funcTaintedInsts) {
       if (instMap.empty())
         continue;
 
       std::error_code EC;
-      raw_fd_ostream os("../../taintResults/" + F->getName().str() + ".json", EC);
+      raw_fd_ostream os(outDir + "/" + F->getName().str() + ".json", EC);
       if (EC) {
         errs() << "Could not open file: " << EC.message() << "\n";
         continue;

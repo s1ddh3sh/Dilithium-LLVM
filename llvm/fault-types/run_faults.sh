@@ -20,8 +20,19 @@ if ! command -v jq >/dev/null 2>&1; then
   exit 1
 fi
 
-IR_FILE="../../dilithium_IR/dilithium2.ll"
-DEFAULT_DIR="../taintResults"
+# Optimisation level selected by the DIL_OPT environment variable (unset =
+# the -O0 baseline, unchanged). DIL_OPT is also inherited by the fault
+# binaries below, which write to tests_dilithium${SUFFIX}/ accordingly.
+#   DIL_OPT=O3 ./run_faults.sh ...   -> dilithium_IR_O3 / taintResults_O3 / tests_dilithium_O3
+#   DIL_OPT=Os ./run_faults.sh ...   -> dilithium_IR_Os / taintResults_Os / tests_dilithium_Os
+SUFFIX=""
+case "${DIL_OPT:-}" in
+  O3) SUFFIX="_O3" ;;
+  Os) SUFFIX="_Os" ;;
+esac
+
+IR_FILE="../../dilithium_IR${SUFFIX}/dilithium2.ll"
+DEFAULT_DIR="../taintResults${SUFFIX}"
 
 # Resolve all json file paths to absolute *before* we cd into build,
 # since relative paths on the command line are relative to the caller's cwd.
